@@ -7,12 +7,41 @@ permissions:
 jobs:
   store-replacement:
     runs-on: windows-2022
-    timeout-minutes: 12
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python -m pip install -r requirements-local.txt playwright
-      - run: python -m playwright install chromium
-      - run: python -m scripts.browser_rehearsal --fresh-stores-only
+      - name: Rehearse as a standard desktop user
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $user = 'EdgeSimTest'
+          $password = ConvertTo-SecureString ('Es!' + [guid]::NewGuid().ToString('N')) -AsPlainText -Force
+          New-LocalUser -Name $user -Password $password | Out-Null
+          Add-LocalGroupMember -Group Users -Member $user
+          $credential = [pscredential]::new("$env:COMPUTERNAME\$user", $password)
+          $testRoot = 'C:\EdgeSimTest'
+          New-Item -ItemType Directory $testRoot | Out-Null
+          icacls $testRoot /grant ("${user}:(OI)(CI)F") | Out-Null
+          Copy-Item demo,scripts,tests,docs,requirements.txt,requirements-local.txt $testRoot -Recurse
+          $python = (Get-Command python).Source
+          $cmd = @"
+          @echo off
+          cd /d "$testRoot"
+          set TEMP=$testRoot\temp
+          set TMP=$testRoot\temp
+          mkdir "%TEMP%"
+          set PLAYWRIGHT_BROWSERS_PATH=$testRoot\browsers
+          "$python" -m venv env || exit /b 1
+          env\Scripts\python -m pip install -r requirements-local.txt playwright || exit /b 1
+          env\Scripts\python -m playwright install chromium || exit /b 1
+          env\Scripts\python -m scripts.browser_rehearsal --fresh-stores-only
+          exit /b %errorlevel%
+          "@
+          Set-Content "$testRoot\run.cmd" $cmd -Encoding ascii
+          $p = Start-Process -FilePath cmd.exe -ArgumentList '/d','/c',"$testRoot\run.cmd" -WorkingDirectory $testRoot -Credential $credential -LoadUserProfile -RedirectStandardOutput "$testRoot\stdout.txt" -RedirectStandardError "$testRoot\stderr.txt" -PassThru -Wait
+          Get-Content "$testRoot\stdout.txt" -Tail 22
+          Get-Content "$testRoot\stderr.txt" -Tail 55
+          exit $p.ExitCode
