@@ -1,0 +1,18 @@
+name: Windows store replacement
+on:
+  push:
+    branches: [test/windows-store-stop]
+permissions:
+  contents: read
+jobs:
+  store-replacement:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-local.txt playwright
+      - run: python -m playwright install chromium
+      - run: python -m scripts.browser_rehearsal --fresh-stores-only
