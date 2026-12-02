@@ -52,3 +52,5 @@ body.fresh-busy .intro-actions #stop-main{display:inline-block}
 
 body.stopping #time-travel,body.stopping #time-travel:has(#fresh-panel){display:none}
 body.fresh-busy .intro-actions #open-incident{display:none}
+
+body.stopping .intro-actions :is(#open-incident,#open-review,#stop-main){display:none}

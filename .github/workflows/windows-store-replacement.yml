@@ -37,7 +37,9 @@ jobs:
           "$python" -m venv env || exit /b 1
           env\Scripts\python -m pip install -r requirements-local.txt playwright || exit /b 1
           env\Scripts\python -m playwright install chromium || exit /b 1
-          env\Scripts\python -m scripts.browser_rehearsal --fresh-stores-only
+          env\Scripts\python -m scripts.browser_rehearsal --fresh-stores-only || exit /b 1
+          env\Scripts\python -m scripts.recovery_shutdown_rehearsal || exit /b 1
+          env\Scripts\python -m scripts.recovery_shutdown_rehearsal --keyboard
           exit /b %errorlevel%
           "@
           Set-Content "$testRoot\run.cmd" $cmd -Encoding ascii

@@ -2,9 +2,9 @@
 import json
 import os
 from pathlib import Path
-import shutil
 import stat
 import tempfile
+import time
 from uuid import UUID, uuid4
 
 import psycopg
@@ -162,22 +162,75 @@ def _check_offline(cluster, plan, detail):
 
 
 def _check_tree(root, detail=None):
-    """Reject mount points and reparse points, including external PostgreSQL tablespaces."""
+    """Inspect entries using the metadata returned by Windows directory enumeration."""
     if root.is_mount():
         raise ValueError(f"Refusing to clear a mounted store: {root}")
-    def fail(exc):
-        raise exc
+    pending = [root]
     checked = 0
-    for base, dirs, files in os.walk(root, onerror=fail):
-        for name in (*dirs, *files):
-            checked += 1
-            if detail and checked % 4096 == 0:
-                detail(f"Inspected {checked:,} entries in {root.name}.")
-            child = Path(base) / name
-            info = child.lstat()
-            if (stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-                    or stat.S_ISDIR(info.st_mode) and child.is_mount()):
-                raise ValueError(f"Store contains a link, junction or mount: {child}")
+    started = last = time.monotonic()
+    while pending:
+        with os.scandir(pending.pop()) as entries:
+            for entry in entries:
+                info = entry.stat(follow_symlinks=False)
+                linked = stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                directory = stat.S_ISDIR(info.st_mode)
+                # Windows volume mount points are reparse points.
+                if linked or (directory and os.name != "nt" and os.path.ismount(entry.path)):
+                    raise ValueError(f"Store contains a link, junction or mount: {entry.path}")
+                if directory:
+                    pending.append(entry.path)
+                checked += 1
+                now = time.monotonic()
+                if detail and now - last >= .5:
+                    detail(f"{checked:,} entries inspected · {checked / (now - started):,.0f} entries/s")
+                    last = now
+    if detail:
+        detail(f"{checked:,} entries inspected in {root.name}")
+    return checked
+
+
+def _clear_tree(root, total, detail):
+    """Remove files in bounded directory batches, reporting completed deletions."""
+    removed = 0
+    started = last = time.monotonic()
+
+    def tick():
+        nonlocal removed, last
+        removed += 1
+        now = time.monotonic()
+        if detail and now - last >= .5:
+            detail(f"{removed:,} / {total:,} entries removed · {removed / (now - started):,.0f} entries/s")
+            last = now
+
+    if os.name == "nt":
+        def clear(path):
+            with os.scandir(path) as entries:
+                for entry in entries:
+                    attrs = entry.stat(follow_symlinks=False).st_file_attributes
+                    if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        raise ValueError(f"Store contains a link or junction: {entry.path}")
+                    if entry.is_dir(follow_symlinks=False):
+                        clear(entry.path)
+                        os.rmdir(entry.path)
+                    else:
+                        os.unlink(entry.path)
+                    tick()
+        clear(root)
+    else:
+        for _, dirs, files, fd in os.fwalk(root, topdown=False, follow_symlinks=False, onerror=_raise_walk_error):
+            for name in files:
+                os.unlink(name, dir_fd=fd)
+                tick()
+            for name in dirs:
+                os.rmdir(name, dir_fd=fd)
+                tick()
+    root.rmdir()
+    if detail:
+        detail(f"{removed:,} entries removed · directory cleared")
+
+
+def _raise_walk_error(error):
+    raise error
 
 
 def finish_reset(root, journal, report=None, detail=None):
@@ -198,24 +251,25 @@ def finish_reset(root, journal, report=None, detail=None):
         if active.exists() and parked.exists():
             raise ValueError(f"Refusing reset: {name} has been replaced during recovery")
         current = active if active.exists() else parked
+        count = 0
         if current.exists():
             if _identity(current) != plan["stores"][name]:
                 raise ValueError(f"Refusing reset: {name} directory identity has changed")
             if name == "postgres" and current == active:
                 _check_offline(current, plan, detail or (lambda message: None))
-            _check_tree(current, detail)
-        candidates[name] = (active, parked)
+            count = _check_tree(current, detail)
+        candidates[name] = (active, parked, count)
     # Rename both directories first. Each rename is atomic; a partial rmtree
     # can only affect quarantined paths whose identities are recorded above.
-    for active, parked in candidates.values():
+    for active, parked, _ in candidates.values():
         if active.exists():
             active.rename(parked)
             _sync_dir(root)
-    for name, (_, parked) in candidates.items():
+    for name, (_, parked, count) in candidates.items():
         if report:
             report(LABELS[name])
         if parked.exists():
-            shutil.rmtree(parked)
+            _clear_tree(parked, count, detail)
             _sync_dir(root)
     marker.unlink()
     _sync_dir(root)

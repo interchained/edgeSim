@@ -27,7 +27,7 @@
       onLive() {historical = null; render();}
     });
   }
-  let stopping = false;
+  let stopping = false, shutdownVisible = false;
   async function stopServer() {
     if (stopping) return;
     stopping = true;
@@ -35,10 +35,14 @@
     showShutdown();
   }
   function showShutdown() {
+    if (shutdownVisible) return;
+    shutdownVisible = stopping = true;
     timeTravel.stop();
+    byId("boot-phase").textContent = "SYSTEM SHUTDOWN";
+    byId("boot-time").setAttribute("aria-label", "Shutdown elapsed time");
     document.body.classList.remove("fresh-busy");
     document.body.classList.add("stopping");
-    let receipt = "";
+    let receipt = "", note = "";
     document.querySelectorAll("dialog[open]").forEach(dialog => dialog.close());
     document.body.classList.add("booting");
     byId("boot-panel").hidden = false;
@@ -52,10 +56,11 @@
       try {
         const status = await fetch("/api/startup", {cache:"no-store", signal:AbortSignal.timeout(1500)}).then(r => r.json());
         receipt = status.checkpoint || receipt;
-        byId("boot-title").textContent = [status.stage, receipt !== status.stage && receipt].filter(Boolean).join(" · ");
+        note = status.note || note;
+        byId("boot-title").textContent = [status.stage, receipt !== status.stage && receipt, note].filter(Boolean).join(" · ");
       } catch (error) {
         if (error.name !== "TimeoutError") {
-          byId("boot-title").textContent = ["The console is offline.", receipt].filter(Boolean).join(" ");
+          byId("boot-title").textContent = ["The console is offline.", receipt, note].filter(Boolean).join(" ");
           byId("mode").textContent = "Disconnected";
           return;
         }
@@ -176,7 +181,7 @@
     catch(e) {notify(e.message);}
   };
   document.querySelector(".dialog-close").onclick = () => byId("investigation").close();
-  const timeTravel = TimeTravel.init(api, openView, () => state?.run_id, setReplacing);
+  const timeTravel = TimeTravel.init(api, openView, () => state?.run_id, setReplacing, showShutdown);
   Guide.init();
   Incident.init(api, Guide.cue);
   Evaluator.init(api);

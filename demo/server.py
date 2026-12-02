@@ -182,11 +182,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlsplit(self.path).path
-        if self.server.stop_requested.is_set() and path.startswith("/api/") and path != "/api/startup":
-            self.json(503, {"error":self.server.stage})
-            return
         if path == "/api/fresh-stores":
-            self.json(200, self.server.fresh.status())
+            self.json(200, {**self.server.fresh.status(), "stopping": self.server.stop_requested.is_set()})
+            return
+        if self.server.stop_requested.is_set() and path.startswith("/api/") and path != "/api/startup":
+            self.json(503, {"error": self.server.stage})
             return
         if path == "/api/temporal/progress" and self.server.runtime is not None:
             self.json(200, self.server.runtime.progress())
@@ -200,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/startup":
             self.json(200, {"stage": self.server.stage, "error": self.server.startup_error,
                             "ready": self.server.runtime is not None, "stopping":self.server.stop_requested.is_set(),
-                            "checkpoint":self.server.checkpoint_status,
+                            "checkpoint":self.server.checkpoint_status, "note":self.server.shutdown_note,
                             "elapsed": round(time.monotonic() - self.server.started)})
             return
         if path == "/api/state":
@@ -289,6 +289,7 @@ def main(managed_database=False):
         server.stop_requested = stop
         server.started = time.monotonic()
         server.checkpoint_status = ""
+        server.shutdown_note = ""
         server.stage = "Starting EdgeSim"
         server.startup_error = None
         server.runtime = None
@@ -365,13 +366,13 @@ def main(managed_database=False):
                 raise
             step("Stop the local PostgreSQL server")
             from .localdb import stop_for_replacement
-            stop_for_replacement(root / "postgres", dsn, detail)
+            stop_for_replacement(root / "postgres", dsn, detail, stop)
             pg_services.close()
             rebuild(step, detail, old_cluster)
 
         def rebuild(step, detail, old_cluster=None):
-            from .fresh_store import finish_reset
-            if not finish_reset(root, journal_path, report=step, detail=detail):
+            from .reset_worker import clear_stores
+            if not clear_stores(root, journal_path, step, detail, stop):
                 raise RuntimeError("Confirmed replacement receipt is missing")
             check_stop()
             step("Initialize and start a new PostgreSQL cluster")
@@ -431,8 +432,14 @@ def main(managed_database=False):
                         worker.report_stages(server.fresh.detail if server.fresh.state == "running" else report)
                 if server.runtime is not None:
                     server.stage = "Console ready"
-                if bootstrap.is_alive() and not server.startup_error and time.monotonic() >= next_update:
-                    print(f"[startup +{time.monotonic()-server.started:.0f}s] {server.stage}", file=sys.stderr, flush=True)
+                if (bootstrap.is_alive() or server.fresh.state == "running") and time.monotonic() >= next_update:
+                    job = server.fresh.status()
+                    if job["state"] == "running" and job["steps"]:
+                        receipt = job["steps"][-1]
+                        message = " · ".join(filter(None, (receipt["label"], receipt["detail"])))
+                        report(message)
+                    elif not server.startup_error:
+                        report(server.stage)
                     next_update = time.monotonic() + 5
         except KeyboardInterrupt:
             stop.request("keyboard interrupt")
@@ -454,7 +461,16 @@ def main(managed_database=False):
                     finished.set()
 
             finished = threading.Event()
-            server.stage = "Stopping fleet writes and finishing the active request"
+            job = server.fresh.status()
+            from .fresh_store import INTENT
+            if owns_pg and standard_paths and (root / INTENT).is_file():
+                server.shutdown_note = "The next launch will resume the confirmed store replacement."
+            if job["steps"] and (job["state"] == "running" or server.shutdown_note):
+                server.stage = "Pausing store replacement · " + job["steps"][-1]["label"]
+            elif server.runtime is None:
+                server.stage = "Closing the launcher during startup"
+            else:
+                server.stage = "Stopping fleet writes and closing NEDB"
             closer = threading.Thread(target=close_stores, name="shutdown-coordinator")
             closer.start()
             while not finished.is_set():

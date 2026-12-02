@@ -3,7 +3,7 @@ window.TimeTravel = (() => {
   const fresh = id => document.getElementById("fresh-" + id);
   const stamp = value => value.replace("T", " ").replace(/(?:Z|\+00:00)$/, " UTC");
 
-  function init(api, openView, liveId, setReplacing) {
+  function init(api, openView, liveId, setReplacing, showShutdown) {
     let evidence;
     async function loadEvidence() {
       try {
@@ -59,6 +59,7 @@ window.TimeTravel = (() => {
     }
     function reflect(job) {
       if (stopped) return;
+      if (job.stopping) { showShutdown(); return; }
       current = job;
       fresh("panel").dataset.state = job.state;
       if (job.state === "running") closeConfirm();

@@ -20,7 +20,7 @@ class LocalInstance:
     dsn: str
     postmaster: tuple
     attached: bool
-    stopped: bool = False
+    stop_sent: bool = False
 
 
 _managed_clusters = {}
@@ -41,14 +41,15 @@ def managed_instance(cluster, dsn):
     return instance
 
 
-def stop_for_replacement(cluster, dsn, detail):
+def stop_for_replacement(cluster, dsn, detail, stop):
     """Signal the validated instance once and publish independent shutdown receipts."""
     instance = managed_instance(cluster, dsn)
-    stop_postmaster(cluster, instance.postmaster, detail)
-    instance.stopped = True
+    def accepted():
+        instance.stop_sent = True
+    stop_postmaster(cluster, instance.postmaster, detail, on_sent=accepted, stop=stop)
 
 
-def stop_postmaster(cluster, identity, detail, *, already_stopping=False):
+def stop_postmaster(cluster, identity, detail, *, already_stopping=False, on_sent=None, stop=None):
     import psutil
     pid = int(identity[0])
     try:
@@ -66,7 +67,11 @@ def stop_postmaster(cluster, identity, detail, *, already_stopping=False):
         if result.returncode:
             raise RuntimeError("PostgreSQL rejected the stop request: " +
                                result.stderr.decode(errors="replace").strip())
+        if on_sent:
+            on_sent()
     while True:
+        if stop is not None and stop.is_set():
+            raise InterruptedError("PostgreSQL stop requested. Replacement will resume at the next launch.")
         elapsed = int(time.monotonic() - started)
         pid_file = cluster / "postmaster.pid"
         try:
@@ -201,5 +206,5 @@ def local_database(root, *, temporary_port=False, launcher=False):
     finally:
         if launcher or not running:
             _managed_clusters.pop(cluster, None)
-        if not running and not (instance and instance.stopped):
+        if not running and not (instance and instance.stop_sent):
             command("pg_ctl","-D",cluster,"-m","fast","-w","stop",check=True)
