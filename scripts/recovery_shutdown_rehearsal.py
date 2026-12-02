@@ -54,10 +54,18 @@ def rehearse(directory, page, keyboard):
             deadline = time.monotonic() + 90
             while time.monotonic() < deadline and launcher.poll() is None:
                 if parked.exists() and any(not (parked / name / "0").exists() for name in groups):
-                    children = psutil.Process(launcher.pid).children()
-                    frozen = next(child for child in children if "spawn_main" in " ".join(child.cmdline()))
-                    frozen.suspend()
-                    break
+                    # A Windows venv can launch Python through a redirector process.
+                    children = psutil.Process(launcher.pid).children(recursive=True)
+                    for child in reversed(children):
+                        try:
+                            if "spawn_main" in " ".join(child.cmdline()):
+                                child.suspend()
+                                frozen = child
+                                break
+                        except psutil.NoSuchProcess:
+                            continue
+                    if frozen is not None:
+                        break
                 time.sleep(.003)
             if frozen is None:
                 raise RuntimeError("Cleanup never reached deletion")
