@@ -30,10 +30,8 @@ def _operation(node):
 
 class Journal:
     def __init__(self, path, store=None, report=None, stop=None):
-        if version("nedb-engine") != "30.10.90" or not any(
-            str(getattr(_native, "__file__", "")).endswith(s) for s in EXTENSION_SUFFIXES
-        ):
-            raise RuntimeError("The demo requires the native nedb-engine 30.10.90 wheel")
+        if not str(vars(_native).get("__file__", "")).endswith(tuple(EXTENSION_SUFFIXES)):
+            raise RuntimeError(f"EdgeSim requires the native wheel for installed nedb-engine {version('nedb-engine')}.")
         self.path = Path(path)
         self._writer = RLock()
         self._resume_store = store
